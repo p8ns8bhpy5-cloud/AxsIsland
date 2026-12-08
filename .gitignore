@@ -1,0 +1,17 @@
+# Theos build artifacts
+.theos/
+packages/
+*.deb
+*.o
+*.dylib
+*.a
+*.bundle/
+*.framework/
+
+# Xcode / macOS
+.DS_Store
+xcuserdata/
+*.xcuserstate
+
+# Local env
+*.log

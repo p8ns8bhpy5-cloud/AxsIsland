@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "name": "Island",
+  "id": "island",
+  "display_name": "灵动半岛",
+  "class_prefix": "AxsIsland",
+  "symbol_prefix": "axs_island",
+  "package": "com.axs.island",
+  "bundle": "com.apple.springboard",
+  "sdk_version": "16.5",
+  "minimum_ios": "14.0",
+  "preferences": true,
+  "slider": false,
+  "github_actions": true
+}

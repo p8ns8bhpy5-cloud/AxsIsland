@@ -1,0 +1,11 @@
+Package: com.axs.island
+Name: 灵动半岛
+Version: 5.2.0
+Architecture: iphoneos-arm
+Description: 刘海屏软件灵动岛：通知活动上岛、Face ID/Touch ID 紧凑提示、导航等实时活动上岛
+Maintainer: Axs
+Author: Axs
+Section: Axs-Tweaks
+Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0)
+Icon: https://axs66.github.io/pro/icon/island.png
+Sileodepiction: https://axs66.github.io/pro/sileodepiction/island/js.json
