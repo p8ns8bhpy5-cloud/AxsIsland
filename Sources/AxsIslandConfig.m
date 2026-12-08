@@ -4,6 +4,7 @@
 @interface AxsIslandConfig ()
 @property (atomic, copy) NSDictionary *snapshot;
 @property (nonatomic, strong) dispatch_queue_t reloadQueue;
+- (void)axs_island_reloadAndNotify:(BOOL)notify;
 @end
 
 static void axs_island_preferencesDidChange(CFNotificationCenterRef center, void *observer,
@@ -29,21 +30,38 @@ static void axs_island_preferencesDidChange(CFNotificationCenterRef center, void
     self = [super init];
     if (self) {
         _reloadQueue = dispatch_queue_create("com.axs.island.preferences", DISPATCH_QUEUE_SERIAL);
-        [self axs_island_reload];
+        // 首次加载只读取快照，不广播变更，避免启动时误触发 Manager 的“开启欢迎 / 重复刷新”。
+        [self axs_island_reloadAndNotify:NO];
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
             (__bridge const void *)self, axs_island_preferencesDidChange,
             (__bridge CFStringRef)AxsIslandPreferencesChanged, NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
-        dispatch_async(_reloadQueue, ^{ [self axs_island_reload]; });
+        dispatch_async(_reloadQueue, ^{ [self axs_island_reloadAndNotify:NO]; });
     }
     return self;
 }
 
 - (void)axs_island_reload {
-    self.snapshot = axs_island_readPreferences();
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [[NSNotificationCenter defaultCenter] postNotificationName:AxsIslandPreferencesChanged object:self];
-    });
+    [self axs_island_reloadAndNotify:YES];
+}
+
+- (void)axs_island_reloadAndNotify:(BOOL)notify {
+    @try {
+        NSDictionary *loaded = axs_island_readPreferences();
+        self.snapshot = [loaded isKindOfClass:[NSDictionary class]] ? loaded : @{};
+    } @catch (NSException *e) {
+        // 读取/解码失败时保留旧快照或空字典，绝不让后台队列异常拖垮 SpringBoard。
+        if (!self.snapshot) self.snapshot = @{};
+    }
+    if (notify) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @try {
+                [[NSNotificationCenter defaultCenter] postNotificationName:AxsIslandPreferencesChanged object:self];
+            } @catch (NSException *e) {
+                // 通知广播失败不影响配置读取。
+            }
+        });
+    }
 }
 
 - (id)axs_island_valueForKey:(NSString *)key defaultValue:(id)defaultValue {

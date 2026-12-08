@@ -15,6 +15,7 @@
 @property (nonatomic, strong) NSTimer *hideTimer;
 @property (nonatomic, assign) BOOL started;
 @property (nonatomic, assign) BOOL activated;
+@property (nonatomic, assign) BOOL didBootstrap;
 @property (nonatomic, assign) BOOL wasEnabled;
 @property (nonatomic, assign) BOOL liveObserverRegistered;
 @property (nonatomic, assign) BOOL biometricObserverRegistered;
@@ -116,6 +117,9 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
         }
     } @catch (NSException *e) {
         [self axs_island_log:@"boot exception: %@ %@", e.name, e.reason];
+    } @finally {
+        // 无论引导成功与否都标记完成，使后续真实配置变更能正常进入处理。
+        self.didBootstrap = YES;
     }
 }
 
@@ -263,6 +267,12 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
 
 - (void)axs_island_handleConfigChanged {
     @try {
+        if (!self.didBootstrap) {
+            // 引导尚未完成（例如 Config 初始化阶段的首次广播）：只同步开关状态，
+            // 不弹欢迎、不重复刷新，避免启动期多余的 UI 与私有服务调用。
+            self.wasEnabled = [[AxsIslandConfig axs_island_shared] axs_island_isEnabled];
+            return;
+        }
         BOOL enabled = [[AxsIslandConfig axs_island_shared] axs_island_isEnabled];
         if (!enabled) {
             self.wasEnabled = NO;
@@ -836,8 +846,12 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
     UIImage *appIcon = [self axs_island_iconForBundleID:bundleID];
     if (!appIcon) appIcon = [UIImage systemImageNamed:@"app.fill"];
 
+    // 保证最终 identifier 非空，作为宿主 VC 字典与结束清理的统一 key。
+    NSString *finalID = activityID.length ? activityID
+                        : (bundleID.length ? bundleID
+                        : [NSString stringWithFormat:@"live-%@", NSUUID.UUID.UUIDString]);
     AxsIslandActivity *a = [AxsIslandActivity axs_island_activityWithKind:AxsIslandActivityKindLiveActivity
-                                                 identifier:activityID.length ? activityID : bundleID
+                                                 identifier:finalID
                                                       title:appName.length ? appName : @"实时活动"
                                                    subtitle:navigation ? @"导航进行中" : @"实时活动"
                                                        icon:appIcon];
@@ -847,8 +861,9 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
     a.preferExpanded = navigation && navigationBoost;
     a.tintColor = navigation ? [UIColor systemBlueColor] : [UIColor systemGrayColor];
 
-    if (hostVC && activityID.length) {
-        self.liveHostVCs[activityID] = hostVC;
+    // 只要创建了宿主 VC 就必须由字典强持有，避免 VC 释放后其 view 成为野指针。
+    if (hostVC) {
+        self.liveHostVCs[finalID] = hostVC;
     }
     [self axs_island_presentActivity:a];
 }
