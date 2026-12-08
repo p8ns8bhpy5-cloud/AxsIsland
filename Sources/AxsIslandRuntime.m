@@ -150,7 +150,6 @@
     NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
     inv.target = obj;
     inv.selector = sel;
-    inv.retainsArguments = YES;
     NSUInteger argCount = sig.numberOfArguments;
     for (NSUInteger i = 2; i < argCount; i++) {
         NSUInteger idx = i - 2;
@@ -171,7 +170,6 @@
     NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
     inv.target = cls;
     inv.selector = sel;
-    inv.retainsArguments = YES;
     NSUInteger argCount = sig.numberOfArguments;
     for (NSUInteger i = 2; i < argCount; i++) {
         NSUInteger idx = i - 2;
@@ -194,7 +192,6 @@
     NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
     inv.target = allocated;
     inv.selector = initSel;
-    inv.retainsArguments = YES;
     NSUInteger argCount = sig.numberOfArguments;
     for (NSUInteger i = 2; i < argCount; i++) {
         NSUInteger idx = i - 2;
@@ -203,9 +200,9 @@
         [self axs_island_setArgument:inv atIndex:i type:type value:value];
     }
     [inv invoke];
-    __unsafe_unretained id raw = nil;
+    void *raw = NULL;
     [inv getReturnValue:&raw];
-    // init 族返回 +1，转移给 ARC。
+    // init 族返回 +1，通过 __bridge_transfer 把所有权转移给 ARC。
     return (__bridge_transfer id)raw;
 }
 
