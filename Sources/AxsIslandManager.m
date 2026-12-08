@@ -8,17 +8,6 @@
 
 #import <objc/message.h>
 
-#pragma mark - Darwin 通知 C 回调
-
-static void axs_island_darwinCallback(CFNotificationCenterRef center, void *observer,
-                                      CFStringRef name, const void *object, CFDictionaryRef userInfo) {
-    AxsIslandManager *mgr = (__bridge AxsIslandManager *)observer;
-    NSString *nameStr = name ? (__bridge NSString *)name : @"";
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [mgr axs_island_handleDarwinNotification:nameStr];
-    });
-}
-
 @interface AxsIslandManager ()
 @property (nonatomic, strong) AxsIslandWindow *window;
 @property (nonatomic, strong) AxsIslandActivity *currentActivity;
@@ -65,6 +54,17 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
 - (UIView *)axs_island_hostViewForItem:(id)item descriptor:(id)descriptor bundleID:(NSString *)bundleID
                  viewController:(UIViewController **)outVC;
 @end
+
+#pragma mark - Darwin 通知 C 回调
+
+static void axs_island_darwinCallback(CFNotificationCenterRef center, void *observer,
+                                      CFStringRef name, const void *object, CFDictionaryRef userInfo) {
+    AxsIslandManager *mgr = (__bridge AxsIslandManager *)observer;
+    NSString *nameStr = name ? (__bridge NSString *)name : @"";
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [mgr axs_island_handleDarwinNotification:nameStr];
+    });
+}
 
 @implementation AxsIslandManager
 
