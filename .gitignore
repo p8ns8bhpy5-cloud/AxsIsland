@@ -15,3 +15,7 @@ xcuserdata/
 
 # Local env
 *.log
+
+# Python
+__pycache__/
+*.pyc
