@@ -222,6 +222,8 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
         BOOL justEnabled = !self.wasEnabled;
         self.wasEnabled = YES;
         [self axs_island_installWindow];
+        // 开启时补注册一次（幂等），覆盖 SpringBoard 启动早期 SBActivityManager 尚未就绪的情况。
+        [self axs_island_registerPrivateObservers];
         [self.window axs_island_relayout];
         [self axs_island_refreshAllStates];
         // 仅在“关闭→开启”时给一次可见反馈，便于确认插件已生效；改其他配置不重复弹。
@@ -708,6 +710,17 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
         return;
     }
 
+    BOOL navigation = [self axs_island_isNavigationBundle:bundleID];
+    BOOL minimizedEnabled = [[AxsIslandConfig axs_island_shared] axs_island_boolForKey:@"liveMinimized" defaultValue:YES];
+    BOOL navigationBoost = [[AxsIslandConfig axs_island_shared] axs_island_boolForKey:@"liveNavigationBoost" defaultValue:YES];
+
+    // “最小化视图”关闭时，普通实时活动不驻留紧凑胶囊；导航是核心场景仍上岛（由总开关 liveActivities 统一关闭）。
+    // 过滤必须在创建系统宿主视图之前，避免为被跳过的活动创建昂贵的私有宿主。
+    if (!navigation && !minimizedEnabled) {
+        [self axs_island_log:@"activity skipped (minimized view off): id=%@ bundle=%@", activityID, bundleID];
+        return;
+    }
+
     // 宿主视图（App 自己的实时活动视图，含导航转向信息）。
     UIViewController *hostVC = nil;
     UIView *hostView = [self axs_island_hostViewForItem:item descriptor:descriptor bundleID:bundleID viewController:&hostVC];
@@ -716,7 +729,6 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
     UIImage *appIcon = [self axs_island_iconForBundleID:bundleID];
     if (!appIcon) appIcon = [UIImage systemImageNamed:@"app.fill"];
 
-    BOOL navigation = [self axs_island_isNavigationBundle:bundleID];
     AxsIslandActivity *a = [AxsIslandActivity axs_island_activityWithKind:AxsIslandActivityKindLiveActivity
                                                  identifier:activityID.length ? activityID : bundleID
                                                       title:appName.length ? appName : @"实时活动"
@@ -724,7 +736,8 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
                                                        icon:appIcon];
     a.hostedView = hostView;
     a.persistent = YES;
-    a.preferExpanded = navigation || [[AxsIslandConfig axs_island_shared] axs_island_boolForKey:@"liveNavigationBoost" defaultValue:YES];
+    // 仅导航类活动在“导航优先并保持展开”开启时自动展开；普通活动默认以紧凑胶囊驻留，点击/长按再展开。
+    a.preferExpanded = navigation && navigationBoost;
     a.tintColor = navigation ? [UIColor systemBlueColor] : [UIColor systemGrayColor];
 
     if (hostVC && activityID.length) {

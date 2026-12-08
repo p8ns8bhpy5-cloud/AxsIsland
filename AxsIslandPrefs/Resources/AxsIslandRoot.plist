@@ -168,7 +168,7 @@
         <dict>
             <key>cell</key><string>PSGroupCell</string>
             <key>label</key><string>实时活动与导航</string>
-            <key>footerText</key><string>通过系统实时活动通道托管导航 App 的转向视图；若导航未上岛，请开启诊断日志后反馈。</string>
+            <key>footerText</key><string>全局开关关闭后所有实时活动（含导航）均不上岛；关闭“最小化胶囊驻留”后仅导航上岛；“导航优先展开”控制导航是否自动展开。若导航未上岛，请开启诊断日志并反馈 [AxsIsland] 日志。</string>
         </dict>
         <dict>
             <key>cell</key><string>PSSwitchCell</string>
@@ -179,7 +179,7 @@
         </dict>
         <dict>
             <key>cell</key><string>PSSwitchCell</string>
-            <key>label</key><string>最小化视图</string>
+            <key>label</key><string>普通活动最小化胶囊驻留</string>
             <key>key</key><string>liveMinimized</string>
             <key>defaults</key><string>com.axs.island</string>
             <key>default</key><true/>
