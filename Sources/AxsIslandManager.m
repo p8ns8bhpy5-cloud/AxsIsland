@@ -14,12 +14,14 @@
 @property (nonatomic, strong) NSTimer *collapseTimer;
 @property (nonatomic, strong) NSTimer *hideTimer;
 @property (nonatomic, assign) BOOL started;
+@property (nonatomic, assign) BOOL activated;
 @property (nonatomic, assign) BOOL wasEnabled;
 @property (nonatomic, assign) BOOL liveObserverRegistered;
 @property (nonatomic, assign) BOOL biometricObserverRegistered;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, UIViewController *> *liveHostVCs;
 
-- (void)axs_island_start;
+- (void)axs_island_bootstrap;
+- (void)axs_island_activate;
 - (void)axs_island_installWindow;
 - (void)axs_island_log:(NSString *)format, ...;
 - (void)axs_island_registerNotifications;
@@ -90,52 +92,94 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
 - (void)axs_island_install {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self axs_island_start];
+        // 延迟到 SpringBoard 启动稳定后再引导，避免在启动早期触碰 UIKit / 私有服务。
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                      dispatch_get_main_queue(), ^{
+            [self axs_island_bootstrap];
         });
     });
 }
 
-- (void)axs_island_start {
+// 引导：无论是否启用都先注册通知（含配置变更监听）；只有启用时才创建窗口与私有观察者。
+- (void)axs_island_bootstrap {
     if (self.started) return;
     self.started = YES;
+    @try {
+        [self axs_island_log:@"boot begin (iOS %@)", [UIDevice currentDevice].systemVersion];
+        [self axs_island_registerNotifications];
+        BOOL enabled = [[AxsIslandConfig axs_island_shared] axs_island_isEnabled];
+        [self axs_island_log:@"boot config enabled=%d", enabled];
+        if (enabled) {
+            [self axs_island_activate];
+        } else {
+            [self axs_island_log:@"boot idle: disabled, window/observers not created"];
+        }
+    } @catch (NSException *e) {
+        [self axs_island_log:@"boot exception: %@ %@", e.name, e.reason];
+    }
+}
 
-    [self axs_island_installWindow];
-    [self axs_island_registerNotifications];
-    [self axs_island_registerPrivateObservers];
-
-    // 启动后延迟刷新一次状态，避免 SpringBoard 早期单例未就绪。
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [self axs_island_refreshAllStates];
+// 激活：创建透明窗口、注册私有观察者、延迟刷新状态。幂等，可被配置变更重复调用。
+- (void)axs_island_activate {
+    if (self.activated) return;
+    self.activated = YES;
+    @try {
+        [self axs_island_log:@"activate begin"];
+        [self axs_island_installWindow];
         [self axs_island_registerPrivateObservers];
-    });
-
-    [self axs_island_log:@"installed (iOS %@)", [UIDevice currentDevice].systemVersion];
+        [self axs_island_log:@"activate window+observers ready"];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                      dispatch_get_main_queue(), ^{
+            @try {
+                [self axs_island_refreshAllStates];
+                [self axs_island_registerPrivateObservers];
+                [self axs_island_log:@"activate refresh done"];
+            } @catch (NSException *e) {
+                [self axs_island_log:@"refresh exception: %@", e.reason];
+            }
+        });
+    } @catch (NSException *e) {
+        // 激活失败时复位标志，允许下次配置变更重试；绝不让异常冒泡到 SpringBoard。
+        self.activated = NO;
+        [self axs_island_log:@"activate exception: %@ %@", e.name, e.reason];
+    }
 }
 
 - (void)axs_island_installWindow {
     if (self.window) return;
-    self.window = [[AxsIslandWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-    __weak typeof(self) weakSelf = self;
-    self.window.onTapIsland = ^{
-        __strong typeof(weakSelf) self = weakSelf;
-        if (!self) return;
-        if (self.window.islandExpanded) {
-            [self.window axs_island_setExpanded:NO animated:YES];
-            [self.collapseTimer invalidate];
-            self.collapseTimer = nil;
-        } else {
-            [self.window axs_island_setExpanded:YES animated:YES];
-            [self.collapseTimer invalidate];
-            self.collapseTimer = nil;
-            [self.hideTimer invalidate];
-            self.hideTimer = nil;
-        }
-    };
-    self.window.onSwipeUp = ^{
-        __strong typeof(weakSelf) self = weakSelf;
-        [self axs_island_hideCurrent];
-    };
+    @try {
+        self.window = [[AxsIslandWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+        __weak typeof(self) weakSelf = self;
+        self.window.onTapIsland = ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            @try {
+                if (self.window.islandExpanded) {
+                    [self.window axs_island_setExpanded:NO animated:YES];
+                    [self.collapseTimer invalidate];
+                    self.collapseTimer = nil;
+                } else {
+                    [self.window axs_island_setExpanded:YES animated:YES];
+                    [self.collapseTimer invalidate];
+                    self.collapseTimer = nil;
+                    [self.hideTimer invalidate];
+                    self.hideTimer = nil;
+                }
+            } @catch (NSException *e) {
+                [self axs_island_log:@"tap handler exception: %@", e.reason];
+            }
+        };
+        self.window.onSwipeUp = ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            @try { [self axs_island_hideCurrent]; }
+            @catch (NSException *e) { [self axs_island_log:@"swipe handler exception: %@", e.reason]; }
+        };
+        [self axs_island_log:@"window created"];
+    } @catch (NSException *e) {
+        // 窗口创建失败时保持 nil：后续向 nil 发消息均为安全空操作，插件静默不显示但不拖垮 SpringBoard。
+        self.window = nil;
+        [self axs_island_log:@"window create exception: %@ %@", e.name, e.reason];
+    }
 }
 
 #pragma mark - Logging
@@ -184,52 +228,60 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
 }
 
 - (void)axs_island_handleDarwinNotification:(NSString *)name {
-    if (![[AxsIslandConfig axs_island_shared] axs_island_isEnabled]) return;
+    @try {
+        if (![[AxsIslandConfig axs_island_shared] axs_island_isEnabled]) return;
 
-    if ([name isEqualToString:@"com.apple.springboard.lockstate"]) {
-        [self axs_island_handleLockState];
-    } else if ([name isEqualToString:@"com.apple.springboard.ringerstate"]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [self axs_island_updateRinger];
-        });
-    } else if ([name isEqualToString:@"com.apple.system.config.network_change"]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [self axs_island_updateWifi];
-            [self axs_island_updateAirplane];
-        });
-    } else if ([name isEqualToString:@"com.apple.focus"]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [self axs_island_updateFocus];
-        });
-    } else if ([name isEqualToString:@"com.apple.LocalAuthentication.ui.presented"]) {
-        [self axs_island_presentBiometric];
-    } else if ([name isEqualToString:@"com.apple.LocalAuthentication.ui.dismissed"]) {
-        [self axs_island_endActivityWithIdentifier:@"biometric"];
-    } else if ([name isEqualToString:@"com.apple.springboard.hasBlankedScreen"]) {
-        // 屏幕熄灭时收起岛。
-        [self axs_island_hideCurrent];
+        if ([name isEqualToString:@"com.apple.springboard.lockstate"]) {
+            [self axs_island_handleLockState];
+        } else if ([name isEqualToString:@"com.apple.springboard.ringerstate"]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                @try { [self axs_island_updateRinger]; }
+                @catch (NSException *e) { [self axs_island_log:@"ringer exception: %@", e.reason]; }
+            });
+        } else if ([name isEqualToString:@"com.apple.system.config.network_change"]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                @try { [self axs_island_updateWifi]; [self axs_island_updateAirplane]; }
+                @catch (NSException *e) { [self axs_island_log:@"network exception: %@", e.reason]; }
+            });
+        } else if ([name isEqualToString:@"com.apple.focus"]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                @try { [self axs_island_updateFocus]; }
+                @catch (NSException *e) { [self axs_island_log:@"focus exception: %@", e.reason]; }
+            });
+        } else if ([name isEqualToString:@"com.apple.LocalAuthentication.ui.presented"]) {
+            [self axs_island_presentBiometric];
+        } else if ([name isEqualToString:@"com.apple.LocalAuthentication.ui.dismissed"]) {
+            [self axs_island_endActivityWithIdentifier:@"biometric"];
+        } else if ([name isEqualToString:@"com.apple.springboard.hasBlankedScreen"]) {
+            // 屏幕熄灭时收起岛。
+            [self axs_island_hideCurrent];
+        }
+    } @catch (NSException *e) {
+        [self axs_island_log:@"darwin handler exception: %@ %@", e.name, e.reason];
     }
 }
 
 - (void)axs_island_handleConfigChanged {
-    BOOL enabled = [[AxsIslandConfig axs_island_shared] axs_island_isEnabled];
-    if (!enabled) {
-        self.wasEnabled = NO;
-        [self axs_island_hideCurrent];
-        [self.collapseTimer invalidate];
-        [self.hideTimer invalidate];
-    } else {
-        BOOL justEnabled = !self.wasEnabled;
-        self.wasEnabled = YES;
-        [self axs_island_installWindow];
-        // 开启时补注册一次（幂等），覆盖 SpringBoard 启动早期 SBActivityManager 尚未就绪的情况。
-        [self axs_island_registerPrivateObservers];
-        [self.window axs_island_relayout];
-        [self axs_island_refreshAllStates];
-        // 仅在“关闭→开启”时给一次可见反馈，便于确认插件已生效；改其他配置不重复弹。
-        if (justEnabled && !self.currentActivity) {
-            [self axs_island_presentWelcome];
+    @try {
+        BOOL enabled = [[AxsIslandConfig axs_island_shared] axs_island_isEnabled];
+        if (!enabled) {
+            self.wasEnabled = NO;
+            [self axs_island_hideCurrent];
+            [self.collapseTimer invalidate];
+            [self.hideTimer invalidate];
+        } else {
+            BOOL justEnabled = !self.wasEnabled;
+            self.wasEnabled = YES;
+            [self axs_island_activate];
+            [self.window axs_island_relayout];
+            [self axs_island_refreshAllStates];
+            // 仅在“关闭→开启”时给一次可见反馈，便于确认插件已生效；改其他配置不重复弹。
+            if (justEnabled && !self.currentActivity) {
+                [self axs_island_presentWelcome];
+            }
         }
+    } @catch (NSException *e) {
+        [self axs_island_log:@"config changed exception: %@ %@", e.name, e.reason];
     }
 }
 
@@ -248,77 +300,112 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
 
 - (void)axs_island_registerPrivateObservers {
     if (!self.liveObserverRegistered) {
-        id mgr = [AxsIslandRuntime axs_island_sharedInstance:@"SBActivityManager"];
-        if (mgr && [AxsIslandRuntime axs_island_responds:mgr sel:@selector(addObserver:)]) {
-            [AxsIslandRuntime axs_island_call:mgr sel:@selector(addObserver:) arg:self];
-            self.liveObserverRegistered = YES;
-            [self axs_island_log:@"SBActivityManager observer registered"];
-        } else {
-            [self axs_island_log:@"SBActivityManager unavailable (will retry)"];
+        @try {
+            id mgr = [AxsIslandRuntime axs_island_sharedInstance:@"SBActivityManager"];
+            [self axs_island_log:@"SBActivityManager lookup: %@", mgr ? @"ok" : @"nil"];
+            if (mgr && [AxsIslandRuntime axs_island_responds:mgr sel:@selector(addObserver:)]) {
+                [AxsIslandRuntime axs_island_call:mgr sel:@selector(addObserver:) arg:self];
+                self.liveObserverRegistered = YES;
+                [self axs_island_log:@"SBActivityManager observer registered"];
+            } else {
+                [self axs_island_log:@"SBActivityManager unavailable (will retry)"];
+            }
+        } @catch (NSException *e) {
+            [self axs_island_log:@"SBActivityManager register exception: %@ %@", e.name, e.reason];
         }
     }
     if (!self.biometricObserverRegistered) {
-        id res = [AxsIslandRuntime axs_island_sharedInstance:@"SBUIBiometricResource"];
-        if (res && [AxsIslandRuntime axs_island_responds:res sel:@selector(addObserver:)]) {
-            [AxsIslandRuntime axs_island_call:res sel:@selector(addObserver:) arg:self];
-            self.biometricObserverRegistered = YES;
-            [self axs_island_log:@"SBUIBiometricResource observer registered"];
-        } else {
-            [self axs_island_log:@"SBUIBiometricResource unavailable (Darwin fallback active)"];
+        @try {
+            id res = [AxsIslandRuntime axs_island_sharedInstance:@"SBUIBiometricResource"];
+            [self axs_island_log:@"SBUIBiometricResource lookup: %@", res ? @"ok" : @"nil"];
+            if (res && [AxsIslandRuntime axs_island_responds:res sel:@selector(addObserver:)]) {
+                [AxsIslandRuntime axs_island_call:res sel:@selector(addObserver:) arg:self];
+                self.biometricObserverRegistered = YES;
+                [self axs_island_log:@"SBUIBiometricResource observer registered"];
+            } else {
+                [self axs_island_log:@"SBUIBiometricResource unavailable (Darwin fallback active)"];
+            }
+        } @catch (NSException *e) {
+            [self axs_island_log:@"SBUIBiometricResource register exception: %@ %@", e.name, e.reason];
         }
     }
 }
 
-// SBActivityObserver 回调（运行时由 SBActivityManager 调用）
+// SBActivityObserver 回调（运行时由 SBActivityManager 调用；系统直接回调，必须吞掉异常）
 - (void)activityDidStart:(id)activityItem {
-    dispatch_async(dispatch_get_main_queue(), ^{ [self axs_island_handleActivityStart:activityItem update:NO]; });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try { [self axs_island_handleActivityStart:activityItem update:NO]; }
+        @catch (NSException *e) { [self axs_island_log:@"activityDidStart exception: %@", e.reason]; }
+    });
 }
 - (void)activityDidUpdate:(id)activityItem {
-    dispatch_async(dispatch_get_main_queue(), ^{ [self axs_island_handleActivityStart:activityItem update:YES]; });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try { [self axs_island_handleActivityStart:activityItem update:YES]; }
+        @catch (NSException *e) { [self axs_island_log:@"activityDidUpdate exception: %@", e.reason]; }
+    });
 }
 - (void)activityDidEnd:(id)activityItem {
-    dispatch_async(dispatch_get_main_queue(), ^{ [self axs_island_handleActivityEnd:activityItem]; });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try { [self axs_island_handleActivityEnd:activityItem]; }
+        @catch (NSException *e) { [self axs_island_log:@"activityDidEnd exception: %@", e.reason]; }
+    });
 }
 - (void)activityDidDismiss:(id)activityItem {
-    dispatch_async(dispatch_get_main_queue(), ^{ [self axs_island_handleActivityEnd:activityItem]; });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try { [self axs_island_handleActivityEnd:activityItem]; }
+        @catch (NSException *e) { [self axs_island_log:@"activityDidDismiss exception: %@", e.reason]; }
+    });
 }
 
 // SBUIBiometricResource 回调（补充，主要依赖 LocalAuthentication Darwin 通知）
 - (void)biometricResource:(id)resource observeEvent:(id)event {
-    [self axs_island_log:@"biometricResource observeEvent: %@", event];
+    @try {
+        [self axs_island_log:@"biometricResource observeEvent: %@", event];
+    } @catch (NSException *e) {
+        [self axs_island_log:@"biometric callback exception: %@", e.reason];
+    }
 }
 
 #pragma mark - Activity scheduling
 
 - (void)axs_island_presentActivity:(AxsIslandActivity *)activity {
-    if (![[AxsIslandConfig axs_island_shared] axs_island_isEnabled]) return;
-    if (!activity) return;
-
-    // 同一活动已在显示时只刷新内容，不重播入场动画、不重置自动收起计时。
-    if (self.currentActivity && [self.currentActivity.identifier isEqualToString:activity.identifier]) {
-        self.currentActivity = activity;
-        [self.window.islandView axs_island_configureWithActivity:activity];
-        return;
-    }
-
-    [self.collapseTimer invalidate];
-    [self.hideTimer invalidate];
-
-    // 释放上一个 Live Activity 宿主 VC。
-    if (self.currentActivity.identifier && self.currentActivity.hostedView) {
-        UIViewController *oldVC = self.liveHostVCs[self.currentActivity.identifier];
-        if (oldVC) {
-            [oldVC.view removeFromSuperview];
-            [self.liveHostVCs removeObjectForKey:self.currentActivity.identifier];
+    @try {
+        if (![[AxsIslandConfig axs_island_shared] axs_island_isEnabled]) return;
+        if (!activity) return;
+        if (!self.window) {
+            // 窗口尚未创建（理论上 activate 已创建），尝试补建一次。
+            [self axs_island_installWindow];
+            if (!self.window) return;
         }
+
+        // 同一活动已在显示时只刷新内容，不重播入场动画、不重置自动收起计时。
+        if (self.currentActivity && [self.currentActivity.identifier isEqualToString:activity.identifier]) {
+            self.currentActivity = activity;
+            [self.window.islandView axs_island_configureWithActivity:activity];
+            return;
+        }
+
+        [self.collapseTimer invalidate];
+        [self.hideTimer invalidate];
+
+        // 释放上一个 Live Activity 宿主 VC。
+        if (self.currentActivity.identifier && self.currentActivity.hostedView) {
+            UIViewController *oldVC = self.liveHostVCs[self.currentActivity.identifier];
+            if (oldVC) {
+                [oldVC.view removeFromSuperview];
+                [self.liveHostVCs removeObjectForKey:self.currentActivity.identifier];
+            }
+        }
+
+        self.currentActivity = activity;
+        BOOL expanded = activity.preferExpanded || !activity.persistent;
+        [self.window axs_island_presentActivity:activity expanded:expanded];
+        [self axs_island_log:@"present [%@] %@ / %@ (persistent=%d)", activity.identifier, activity.title, activity.subtitle, activity.persistent];
+
+        [self axs_island_scheduleCollapseForActivity:activity];
+    } @catch (NSException *e) {
+        [self axs_island_log:@"present exception: %@ %@", e.name, e.reason];
     }
-
-    self.currentActivity = activity;
-    BOOL expanded = activity.preferExpanded || !activity.persistent;
-    [self.window axs_island_presentActivity:activity expanded:expanded];
-    [self axs_island_log:@"present [%@] %@ / %@ (persistent=%d)", activity.identifier, activity.title, activity.subtitle, activity.persistent];
-
-    [self axs_island_scheduleCollapseForActivity:activity];
 }
 
 - (void)axs_island_endActivityWithIdentifier:(NSString *)identifier {
@@ -379,19 +466,34 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
 
 - (void)axs_island_refreshAllStates {
     // 启动/开启时只恢复“持续型状态”；蓝牙、Wi-Fi 属于变化事件，由系统通知驱动，避免开启即连续刷屏。
-    [self axs_island_updateCharging];
-    [self axs_island_updateLowPower];
-    [self axs_island_updateRinger];
-    [self axs_island_updateAirplane];
-    [self axs_island_updateFocus];
-    [self axs_island_updateRotation];
+    // 每个状态独立保护：任一私有服务在当前系统版本不可用/抛异常，都不影响其它状态与 SpringBoard。
+    NSArray<NSString *> *steps = @[@"charging", @"lowpower", @"ringer", @"airplane", @"focus", @"rotation"];
+    NSArray *blocks = @[
+        ^{ [self axs_island_updateCharging]; },
+        ^{ [self axs_island_updateLowPower]; },
+        ^{ [self axs_island_updateRinger]; },
+        ^{ [self axs_island_updateAirplane]; },
+        ^{ [self axs_island_updateFocus]; },
+        ^{ [self axs_island_updateRotation]; },
+    ];
+    [steps enumerateObjectsUsingBlock:^(NSString *name, NSUInteger idx, BOOL *stop) {
+        @try {
+            ((void (^)(void))blocks[idx])();
+        } @catch (NSException *e) {
+            [self axs_island_log:@"refresh %@ exception: %@", name, e.reason];
+        }
+    }];
 }
 
 #pragma mark - Charging / Battery
 
 - (void)axs_island_handleBattery {
-    [self axs_island_updateCharging];
-    [self axs_island_updateLowPower];
+    @try {
+        [self axs_island_updateCharging];
+        [self axs_island_updateLowPower];
+    } @catch (NSException *e) {
+        [self axs_island_log:@"battery exception: %@", e.reason];
+    }
 }
 
 - (void)axs_island_updateCharging {
@@ -474,7 +576,8 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
 #pragma mark - Bluetooth
 
 - (void)axs_island_handleBluetooth {
-    [self axs_island_updateBluetooth];
+    @try { [self axs_island_updateBluetooth]; }
+    @catch (NSException *e) { [self axs_island_log:@"bluetooth exception: %@", e.reason]; }
 }
 
 - (void)axs_island_updateBluetooth {
@@ -620,15 +723,19 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
 #pragma mark - Screenshot / Unlock
 
 - (void)axs_island_handleScreenshot:(NSNotification *)note {
-    if (![[AxsIslandConfig axs_island_shared] axs_island_boolForKey:@"actScreenshot" defaultValue:YES]) return;
-    AxsIslandActivity *a = [AxsIslandActivity axs_island_activityWithKind:AxsIslandActivityKindScreenshot
-                                                     identifier:@"screenshot"
-                                                          title:@"已截屏"
-                                                       subtitle:@"截图已保存到相册"
-                                                           icon:[UIImage systemImageNamed:@"camera.viewfinder"]];
-    a.duration = 2.6;
-    a.tintColor = [UIColor systemTealColor];
-    [self axs_island_presentActivity:a];
+    @try {
+        if (![[AxsIslandConfig axs_island_shared] axs_island_boolForKey:@"actScreenshot" defaultValue:YES]) return;
+        AxsIslandActivity *a = [AxsIslandActivity axs_island_activityWithKind:AxsIslandActivityKindScreenshot
+                                                         identifier:@"screenshot"
+                                                              title:@"已截屏"
+                                                           subtitle:@"截图已保存到相册"
+                                                               icon:[UIImage systemImageNamed:@"camera.viewfinder"]];
+        a.duration = 2.6;
+        a.tintColor = [UIColor systemTealColor];
+        [self axs_island_presentActivity:a];
+    } @catch (NSException *e) {
+        [self axs_island_log:@"screenshot exception: %@", e.reason];
+    }
 }
 
 - (void)axs_island_handleLockState {
