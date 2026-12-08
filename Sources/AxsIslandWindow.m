@@ -21,9 +21,8 @@
 
 @implementation AxsIslandWindow
 
-- (instancetype)axs_island_init {
-    CGRect bounds = [UIScreen mainScreen].bounds;
-    self = [super initWithFrame:bounds];
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
     if (self) {
         self.windowLevel = UIWindowLevelStatusBar + 100;
         self.backgroundColor = [UIColor clearColor];
@@ -46,11 +45,6 @@
         _swipeRecognizer = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(axs_island_handleSwipe:)];
         _swipeRecognizer.direction = UISwipeGestureRecognizerDirectionUp;
         [_islandView addGestureRecognizer:_swipeRecognizer];
-
-        [[NSNotificationCenter defaultCenter] addObserver:self
-                                                 selector:@selector(axs_island_relayout)
-                                                     name:UIApplicationDidChangeStatusBarOrientationNotification
-                                                   object:nil];
     }
     return self;
 }

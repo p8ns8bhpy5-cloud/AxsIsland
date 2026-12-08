@@ -17,7 +17,7 @@
 // 上滑收起。
 @property (nonatomic, copy) void (^onSwipeUp)(void);
 
-- (instancetype)axs_island_init;
+- (instancetype)initWithFrame:(CGRect)frame;
 
 - (void)axs_island_presentActivity:(AxsIslandActivity *)activity expanded:(BOOL)expanded;
 - (void)axs_island_dismissAnimated:(BOOL)animated;

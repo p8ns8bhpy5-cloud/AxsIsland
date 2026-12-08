@@ -115,7 +115,7 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
 
 - (void)axs_island_installWindow {
     if (self.window) return;
-    self.window = [[AxsIslandWindow alloc] axs_island_init];
+    self.window = [[AxsIslandWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     __weak typeof(self) weakSelf = self;
     self.window.onTapIsland = ^{
         __strong typeof(weakSelf) self = weakSelf;
