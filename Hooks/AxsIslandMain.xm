@@ -16,13 +16,26 @@
 
 #import <UIKit/UIKit.h>
 #import "AxsIslandManager.h"
+#import "AxsIslandPaths.h"
 
 %ctor {
     @autoreleasepool {
+        // 最早的注入心跳：只要 dylib 被 ElleKit 加载，就会留下这一行，
+        // 与后续是否激活/崩溃无关。Filza 查看 com.axs.island.trace.log 即可确认。
+        @try {
+            axs_island_trace(@"ctor-load dylib injected");
+        } @catch (NSException *e) {
+            (void)e;
+        }
         @try {
             [[AxsIslandManager axs_island_shared] axs_island_install];
         } @catch (NSException *e) {
             NSLog(@"[AxsIsland] load exception: %@ %@", e.name, e.reason);
+            @try {
+                axs_island_trace([NSString stringWithFormat:@"ctor-exception %@ %@", e.name, e.reason]);
+            } @catch (NSException *e2) {
+                (void)e2;
+            }
         }
     }
 }

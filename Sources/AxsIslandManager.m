@@ -5,6 +5,7 @@
 #import "AxsIslandWindow.h"
 #import "AxsIslandIslandView.h"
 #import "AxsIslandActivity.h"
+#import "AxsIslandPaths.h"
 
 #import <objc/message.h>
 
@@ -107,16 +108,20 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
     self.started = YES;
     @try {
         [self axs_island_log:@"boot begin (iOS %@)", [UIDevice currentDevice].systemVersion];
+        axs_island_trace(@"boot begin");
         [self axs_island_registerNotifications];
         BOOL enabled = [[AxsIslandConfig axs_island_shared] axs_island_isEnabled];
         [self axs_island_log:@"boot config enabled=%d", enabled];
+        axs_island_trace([NSString stringWithFormat:@"boot config enabled=%d", enabled]);
         if (enabled) {
             [self axs_island_activate];
         } else {
             [self axs_island_log:@"boot idle: disabled, window/observers not created"];
+            axs_island_trace(@"boot idle disabled (no window/observers)");
         }
     } @catch (NSException *e) {
         [self axs_island_log:@"boot exception: %@ %@", e.name, e.reason];
+        axs_island_trace([NSString stringWithFormat:@"boot exception %@ %@", e.name, e.reason]);
     } @finally {
         // 无论引导成功与否都标记完成，使后续真实配置变更能正常进入处理。
         self.didBootstrap = YES;
@@ -129,30 +134,36 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
     self.activated = YES;
     @try {
         [self axs_island_log:@"activate begin"];
+        axs_island_trace(@"activate begin");
         [self axs_island_installWindow];
         [self axs_island_registerPrivateObservers];
         [self axs_island_log:@"activate window+observers ready"];
+        axs_island_trace(@"activate window+observers ready");
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                       dispatch_get_main_queue(), ^{
             @try {
                 [self axs_island_refreshAllStates];
                 [self axs_island_registerPrivateObservers];
                 [self axs_island_log:@"activate refresh done"];
+                axs_island_trace(@"activate delayed refresh done");
             } @catch (NSException *e) {
                 [self axs_island_log:@"refresh exception: %@", e.reason];
+                axs_island_trace([NSString stringWithFormat:@"refresh exception %@", e.reason]);
             }
         });
     } @catch (NSException *e) {
         // 激活失败时复位标志，允许下次配置变更重试；绝不让异常冒泡到 SpringBoard。
         self.activated = NO;
         [self axs_island_log:@"activate exception: %@ %@", e.name, e.reason];
+        axs_island_trace([NSString stringWithFormat:@"activate exception %@ %@", e.name, e.reason]);
     }
 }
 
 - (void)axs_island_installWindow {
     if (self.window) return;
     @try {
-        self.window = [[AxsIslandWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+        // 优先关联当前 UIWindowScene（对齐原半岛），找不到再回退 initWithFrame:。
+        self.window = [AxsIslandWindow axs_island_windowWithPreferredScene];
         __weak typeof(self) weakSelf = self;
         self.window.onTapIsland = ^{
             __strong typeof(weakSelf) self = weakSelf;
@@ -179,10 +190,13 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
             @catch (NSException *e) { [self axs_island_log:@"swipe handler exception: %@", e.reason]; }
         };
         [self axs_island_log:@"window created"];
+        axs_island_trace([NSString stringWithFormat:@"window created scene=%@",
+                          self.window.windowScene ? @"yes" : @"nil"]);
     } @catch (NSException *e) {
         // 窗口创建失败时保持 nil：后续向 nil 发消息均为安全空操作，插件静默不显示但不拖垮 SpringBoard。
         self.window = nil;
         [self axs_island_log:@"window create exception: %@ %@", e.name, e.reason];
+        axs_island_trace([NSString stringWithFormat:@"window create exception %@ %@", e.name, e.reason]);
     }
 }
 
@@ -274,6 +288,8 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
             return;
         }
         BOOL enabled = [[AxsIslandConfig axs_island_shared] axs_island_isEnabled];
+        axs_island_trace([NSString stringWithFormat:@"config changed enabled=%d wasEnabled=%d",
+                          enabled, self.wasEnabled]);
         if (!enabled) {
             self.wasEnabled = NO;
             [self axs_island_hideCurrent];
@@ -282,16 +298,19 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
         } else {
             BOOL justEnabled = !self.wasEnabled;
             self.wasEnabled = YES;
+            axs_island_trace([NSString stringWithFormat:@"config enable branch justEnabled=%d", justEnabled]);
             [self axs_island_activate];
             [self.window axs_island_relayout];
             [self axs_island_refreshAllStates];
             // 仅在“关闭→开启”时给一次可见反馈，便于确认插件已生效；改其他配置不重复弹。
             if (justEnabled && !self.currentActivity) {
                 [self axs_island_presentWelcome];
+                axs_island_trace(@"presentWelcome");
             }
         }
     } @catch (NSException *e) {
         [self axs_island_log:@"config changed exception: %@ %@", e.name, e.reason];
+        axs_island_trace([NSString stringWithFormat:@"config changed exception %@ %@", e.name, e.reason]);
     }
 }
 
@@ -313,30 +332,38 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
         @try {
             id mgr = [AxsIslandRuntime axs_island_sharedInstance:@"SBActivityManager"];
             [self axs_island_log:@"SBActivityManager lookup: %@", mgr ? @"ok" : @"nil"];
+            axs_island_trace([NSString stringWithFormat:@"SBActivityManager lookup %@", mgr ? @"ok" : @"nil"]);
             if (mgr && [AxsIslandRuntime axs_island_responds:mgr sel:@selector(addObserver:)]) {
                 [AxsIslandRuntime axs_island_call:mgr sel:@selector(addObserver:) arg:self];
                 self.liveObserverRegistered = YES;
                 [self axs_island_log:@"SBActivityManager observer registered"];
+                axs_island_trace(@"SBActivityManager observer registered");
             } else {
                 [self axs_island_log:@"SBActivityManager unavailable (will retry)"];
+                axs_island_trace(@"SBActivityManager unavailable");
             }
         } @catch (NSException *e) {
             [self axs_island_log:@"SBActivityManager register exception: %@ %@", e.name, e.reason];
+            axs_island_trace([NSString stringWithFormat:@"SBActivityManager exception %@ %@", e.name, e.reason]);
         }
     }
     if (!self.biometricObserverRegistered) {
         @try {
             id res = [AxsIslandRuntime axs_island_sharedInstance:@"SBUIBiometricResource"];
             [self axs_island_log:@"SBUIBiometricResource lookup: %@", res ? @"ok" : @"nil"];
+            axs_island_trace([NSString stringWithFormat:@"SBUIBiometricResource lookup %@", res ? @"ok" : @"nil"]);
             if (res && [AxsIslandRuntime axs_island_responds:res sel:@selector(addObserver:)]) {
                 [AxsIslandRuntime axs_island_call:res sel:@selector(addObserver:) arg:self];
                 self.biometricObserverRegistered = YES;
                 [self axs_island_log:@"SBUIBiometricResource observer registered"];
+                axs_island_trace(@"SBUIBiometricResource observer registered");
             } else {
                 [self axs_island_log:@"SBUIBiometricResource unavailable (Darwin fallback active)"];
+                axs_island_trace(@"SBUIBiometricResource unavailable (Darwin fallback)");
             }
         } @catch (NSException *e) {
             [self axs_island_log:@"SBUIBiometricResource register exception: %@ %@", e.name, e.reason];
+            axs_island_trace([NSString stringWithFormat:@"SBUIBiometricResource exception %@ %@", e.name, e.reason]);
         }
     }
 }

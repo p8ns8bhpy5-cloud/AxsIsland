@@ -1,17 +1,29 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-fix_deb_owner.py — 把 deb 内所有文件/目录的属主统一修正为 root:root (uid=0/gid=0)。
+fix_deb_owner.py — 越狱 deb 打包后处理（AxsIsland 专用）。
 
-背景：GitHub Actions 的 macOS runner 上，Theos 自带的 fakeroot.sh 找不到
-fakeroot/fauxsu 时会直接以当前构建用户(uid=501)运行 dm.pl，导致 deb 内文件属主为
-501:20，不符合越狱包 root:wheel 的规范，个别注入器/安装器可能因此拒绝加载 dylib。
+做两件事：
 
-本脚本不改变压缩格式（Theos rootless 产物为 control.tar.gz + data.tar.lzma，
+1) 属主归一：把 deb 内所有文件/目录的 uid/gid 统一为 root:root(0:0)。
+   背景：GitHub Actions 的 macOS runner 上，Theos 自带 fakeroot.sh 找不到
+   fakeroot/fauxsu 时会直接以当前构建用户(uid=501)运行 dm.pl，导致 deb 内文件
+   属主为 501:20，不符合越狱包 root:wheel 规范，个别注入器/安装器可能拒绝加载。
+
+2) 注入目录迁移：把 tweak 的 dylib/plist 从传统
+   var/jb/Library/MobileSubstrate/DynamicLibraries/ 迁移到
+   var/jb/usr/lib/TweakInject/。
+   背景：目标环境为 NathanLR 半越狱 + ElleKit（崩溃日志实证其加载的全部 tweak
+   均位于 /var/jb/usr/lib/TweakInject/，而 MobileSubstrate/DynamicLibraries 下
+   没有任何插件）。ElleKit 的 TweakLoader 原生扫描 TweakInject；为确保 AxsIsland
+   一定被注入，统一采用 TweakInject 布局。PreferenceBundles / PreferenceLoader
+   等设置面板文件保持原路径不变。
+
+不改变压缩格式（Theos rootless 产物为 control.tar.gz + data.tar.lzma，
 lzma 已在目标设备验证可安装，避免改用 xz/zstd 带来的兼容性变量），仅：
-  1. 解析 ar 归档；
-  2. 解压 control/data tar，把每个成员 uid/gid/uname/gname 归零；
-  3. 用相同压缩格式重新压缩并按原成员顺序重建 ar。
+  - 解析 ar 归档；
+  - 解压 control/data tar，迁移路径并把每个成员 uid/gid/uname/gname 归零；
+  - 用相同压缩格式重新压缩并按原成员顺序重建 ar。
 
 用法：python3 fix_deb_owner.py <file.deb> [more.deb ...]
 """
@@ -24,6 +36,20 @@ import tarfile
 
 AR_MAGIC = b"!<arch>\n"
 AR_FMAG = b"`\n"
+
+# 仅迁移 tweak 本体（dylib + 同名 filter plist）；面板与 PreferenceLoader 不动。
+# 键为 tar 内的规范路径（无前导 ./），值为 TweakInject 下的目标路径。
+MOVE_MAP = {
+    "var/jb/Library/MobileSubstrate/DynamicLibraries/AxsIsland.dylib":
+        "var/jb/usr/lib/TweakInject/AxsIsland.dylib",
+    "var/jb/Library/MobileSubstrate/DynamicLibraries/AxsIsland.plist":
+        "var/jb/usr/lib/TweakInject/AxsIsland.plist",
+}
+
+# 迁移后需要确保存在的目录（dpkg 通常会自动建父目录，这里显式补齐以保证权限规范）。
+ENSURE_DIRS = [
+    "var/jb/usr/lib/TweakInject/",
+]
 
 
 def parse_ar(data: bytes):
@@ -73,14 +99,35 @@ def _compress(tar_bytes: bytes, name: str) -> bytes:
     return tar_bytes
 
 
-def rewrite_tar(body: bytes, name: str) -> bytes:
+def _norm_name(name: str) -> str:
+    n = name
+    while n.startswith("./"):
+        n = n[2:]
+    return n
+
+
+def rewrite_tar(body: bytes, name: str):
+    # 路径迁移/补目录只作用于 data.tar；control.tar.gz 仅做属主归一，
+    # 否则会把 data 目录误塞进 control archive，导致 dpkg 警告甚至安装异常。
+    is_data = "data.tar" in name
     raw = _decompress(body, name)
     src = tarfile.open(fileobj=io.BytesIO(raw), mode="r:*")
     out = io.BytesIO()
     # USTAR 最保守，目标路径均短于 100 字符；避免 PAX 扩展在老 dpkg 上的兼容问题。
     dst = tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT)
+    moved = []
+    present_dirs = set()
     try:
         for member in src.getmembers():
+            if is_data:
+                norm = _norm_name(member.name)
+                new_name = MOVE_MAP.get(norm)
+                if new_name:
+                    member.name = new_name
+                    moved.append("%s -> %s" % (norm, new_name))
+            # 记录已存在的目录（含被迁移文件的新父目录判断）
+            if member.isdir():
+                present_dirs.add(member.name.rstrip("/") + "/")
             member.uid = 0
             member.gid = 0
             member.uname = "root"
@@ -90,10 +137,24 @@ def rewrite_tar(body: bytes, name: str) -> bytes:
                 dst.addfile(member, f)
             else:
                 dst.addfile(member)
+
+        # 仅 data.tar：补齐缺失的目标目录（root:wheel 755）。
+        if is_data:
+            for d in ENSURE_DIRS:
+                if d not in present_dirs:
+                    ti = tarfile.TarInfo(name=d)
+                    ti.type = tarfile.DIRTYPE
+                    ti.mode = 0o755
+                    ti.uid = 0
+                    ti.gid = 0
+                    ti.uname = "root"
+                    ti.gname = "root"
+                    ti.mtime = 0
+                    dst.addfile(ti)
     finally:
         dst.close()
         src.close()
-    return _compress(out.getvalue(), name)
+    return _compress(out.getvalue(), name), moved
 
 
 def build_ar(members) -> bytes:
@@ -121,19 +182,22 @@ def fix_deb(path: str) -> bool:
     with open(path, "rb") as f:
         data = f.read()
     members = parse_ar(data)
-    changed = []
+    all_moved = []
     for m in members:
         n = m["name"]
         if n.endswith((".tar.gz", ".tgz", ".tar.lzma", ".tar.xz", ".tar")):
-            new_body = rewrite_tar(m["body"], n)
-            if new_body != m["body"]:
-                changed.append(n)
+            new_body, moved = rewrite_tar(m["body"], n)
+            if moved:
+                all_moved.extend(moved)
             m["body"] = new_body
     new_data = build_ar(members)
     with open(path, "wb") as f:
         f.write(new_data)
-    print("[fix_deb_owner] %s: %d -> %d bytes, rewritten=%s"
-          % (path, len(data), len(new_data), ",".join(changed) or "none"))
+    print("[fix_deb] %s: %d -> %d bytes" % (path, len(data), len(new_data)))
+    for mv in all_moved:
+        print("           moved: %s" % mv)
+    if not all_moved:
+        print("           (no path migration applied)")
     return True
 
 

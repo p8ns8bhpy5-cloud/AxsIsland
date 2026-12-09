@@ -3,11 +3,17 @@
 #import "AxsIslandConfig.h"
 
 @interface AxsIslandRootViewController : UIViewController
+// 私有系统方法：允许该 VC 的视图在锁屏界面上显示（对齐原半岛 DSIslandRootViewController）。
+- (BOOL)_canShowWhileLocked;
 @end
 
 @implementation AxsIslandRootViewController
 - (BOOL)prefersStatusBarHidden { return NO; }
 - (UIStatusBarStyle)preferredStatusBarStyle { return UIStatusBarStyleLightContent; }
+- (BOOL)_canShowWhileLocked { return YES; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return UIInterfaceOrientationMaskPortrait;
+}
 @end
 
 @interface AxsIslandWindow ()
@@ -17,9 +23,38 @@
 @property (nonatomic, assign) BOOL islandExpanded;
 @property (nonatomic, strong) UITapGestureRecognizer *tapRecognizer;
 @property (nonatomic, strong) UISwipeGestureRecognizer *swipeRecognizer;
+// 私有系统方法覆盖（运行时存在，编译期无公开头），用于避免抢占 key window / 影响状态栏。
+- (BOOL)_canBecomeKeyWindow;
+- (BOOL)_canAffectStatusBarAppearance;
 @end
 
 @implementation AxsIslandWindow
+
+#pragma mark - Scene / construction
+
+// 选择当前最合适的 UIWindowScene：优先前台激活，其次任意已连接的 window scene。
+// 原半岛 DSIslandWindow 同时使用 initWithWindowScene: 与 connectedScenes/activationState，
+// 这里对齐该做法，避免无 scene 的 window 在 SpringBoard 布局/显示时触发空指针。
++ (UIWindowScene *)axs_island_preferredWindowScene {
+    UIWindowScene *fallback = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *ws = (UIWindowScene *)scene;
+        if (ws.activationState == UISceneActivationStateForegroundActive) {
+            return ws;
+        }
+        if (!fallback) fallback = ws;
+    }
+    return fallback;
+}
+
++ (instancetype)axs_island_windowWithPreferredScene {
+    UIWindowScene *scene = [self axs_island_preferredWindowScene];
+    if (scene) {
+        return [[self alloc] initWithWindowScene:scene];
+    }
+    return [[self alloc] initWithFrame:[UIScreen mainScreen].bounds];
+}
 
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
@@ -27,6 +62,8 @@
         self.windowLevel = UIWindowLevelStatusBar + 100;
         self.backgroundColor = [UIColor clearColor];
         self.userInteractionEnabled = YES;
+        // 初始隐藏：仅在首次 presentActivity 时置 NO，避免空窗口在激活前进入层级干扰 SpringBoard。
+        self.hidden = YES;
 
         _rootVC = [[AxsIslandRootViewController alloc] init];
         _rootVC.view.backgroundColor = [UIColor clearColor];
@@ -52,6 +89,14 @@
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
+
+#pragma mark - SpringBoard safety（对齐原半岛 DSIslandWindow）
+
+// 透明悬浮窗绝不成为 key window，避免抢占 SpringBoard 键盘/状态栏焦点。
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)_canBecomeKeyWindow { return NO; }
+// 不影响系统状态栏外观（时间/电池/信号等仍由 SpringBoard 管理）。
+- (BOOL)_canAffectStatusBarAppearance { return NO; }
 
 #pragma mark - Layout
 

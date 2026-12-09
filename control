@@ -6,6 +6,6 @@ Description: 刘海屏软件灵动岛：通知活动上岛、Face ID/Touch ID �
 Maintainer: Axs
 Author: Axs
 Section: Axs-Tweaks
-Depends: mobilesubstrate, preferenceloader
+Depends: mobilesubstrate (>= 0.9.5000) | ellekit (>= 0.1), preferenceloader
 Icon: https://axs66.github.io/pro/icon/island.png
 Sileodepiction: https://axs66.github.io/pro/sileodepiction/island/js.json

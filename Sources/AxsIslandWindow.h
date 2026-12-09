@@ -17,6 +17,9 @@
 // 上滑收起。
 @property (nonatomic, copy) void (^onSwipeUp)(void);
 
+// 优先关联当前前台 UIWindowScene 构造窗口，找不到 scene 时回退 initWithFrame:。
++ (instancetype)axs_island_windowWithPreferredScene;
+
 - (instancetype)initWithFrame:(CGRect)frame;
 
 - (void)axs_island_presentActivity:(AxsIslandActivity *)activity expanded:(BOOL)expanded;
