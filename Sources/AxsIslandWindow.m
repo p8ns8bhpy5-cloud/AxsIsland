@@ -106,8 +106,32 @@
 }
 
 - (CGRect)axs_island_compactFrame {
-    CGFloat w = [[AxsIslandConfig axs_island_shared] axs_island_doubleForKey:@"compactWidth" defaultValue:122.0];
-    CGFloat h = [[AxsIslandConfig axs_island_shared] axs_island_doubleForKey:@"compactHeight" defaultValue:37.0];
+    CGFloat defaultW = [[AxsIslandConfig axs_island_shared] axs_island_doubleForKey:@"compactWidth" defaultValue:122.0];
+    CGFloat defaultH = [[AxsIslandConfig axs_island_shared] axs_island_doubleForKey:@"compactHeight" defaultValue:37.0];
+    CGFloat w = defaultW;
+    CGFloat h = defaultH;
+
+    // 有系统活动宿主视图时，紧凑胶囊按内容尺寸自适应（受限在面板默认与上限之间）；
+    // 取不到内容尺寸则回退面板默认胶囊尺寸。
+    UIView *host = self.islandView.activity.hostedView;
+    if (host) {
+        CGSize fit = [host systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
+        CGFloat contentW = fit.width;
+        CGFloat contentH = fit.height;
+        @try {
+            id next = [host nextResponder];
+            if (next && [next respondsToSelector:@selector(preferredContentSize)]) {
+                CGSize pref = [(id)next preferredContentSize];
+                contentW = MAX(contentW, pref.width);
+                contentH = MAX(contentH, pref.height);
+            }
+        } @catch (NSException *e) {
+            (void)e;
+        }
+        CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
+        if (contentW > 0) w = MIN(screenW - 24.0, MAX(defaultW, contentW));
+        if (contentH > 0) h = MIN(48.0, MAX(defaultH, contentH));
+    }
     CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
     return CGRectMake((screenW - w) / 2.0, [self axs_island_topInset], w, h);
 }

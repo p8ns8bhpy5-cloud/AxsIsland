@@ -106,7 +106,8 @@
 
     CGFloat w = self.bounds.size.width;
     CGFloat h = self.bounds.size.height;
-    BOOL hostMode = self.expanded && self.activity.hostedView != nil;
+    // 紧凑态也优先嵌入系统活动视图（直接显示导航/音乐内容）；无系统视图时回退图标 + 一行文字。
+    BOOL hostMode = self.activity.hostedView != nil;
 
     if (hostMode) {
         self.hostedContainer.hidden = NO;
@@ -120,8 +121,7 @@
     } else {
         self.hostedContainer.hidden = YES;
         self.iconImageView.hidden = NO;
-        self.titleLabel.hidden = !self.expanded;
-        self.subtitleLabel.hidden = !self.expanded;
+        self.subtitleLabel.hidden = YES;
 
         BOOL biometric = self.activity.kind == AxsIslandActivityKindBiometric;
         if (self.expanded) {
@@ -135,10 +135,32 @@
             self.titleLabel.alpha = 1.0;
             self.subtitleLabel.alpha = 1.0;
         } else {
-            CGFloat iconSize = MIN(24.0, h - 12.0);
-            self.iconImageView.frame = CGRectMake((w - iconSize) / 2.0, (h - iconSize) / 2.0, iconSize, iconSize);
-            self.titleLabel.frame = CGRectZero;
-            self.subtitleLabel.frame = CGRectZero;
+            // 紧凑态：图标居左，右侧一行活动内容（副标题优先，空则标题）；无文字时图标回退居中。
+            CGFloat iconSize = MIN(22.0, h - 10.0);
+            CGFloat iconLeft = 12.0;
+            NSString *body = self.activity.subtitle.length > 0 ? self.activity.subtitle : self.activity.title;
+            if (body.length > 0) {
+                self.iconImageView.frame = CGRectMake(iconLeft, (h - iconSize) / 2.0, iconSize, iconSize);
+                CGFloat textX = iconLeft + iconSize + 8.0;
+                CGFloat textW = MAX(0.0, w - textX - 12.0);
+                if (self.activity.subtitle.length > 0) {
+                    self.titleLabel.hidden = YES;
+                    self.subtitleLabel.hidden = NO;
+                    self.subtitleLabel.frame = CGRectMake(textX, (h - 16.0) / 2.0, textW, 16.0);
+                    self.subtitleLabel.alpha = 1.0;
+                } else {
+                    self.subtitleLabel.hidden = YES;
+                    self.titleLabel.hidden = NO;
+                    self.titleLabel.frame = CGRectMake(textX, (h - 16.0) / 2.0, textW, 16.0);
+                    self.titleLabel.alpha = 1.0;
+                }
+            } else {
+                self.iconImageView.frame = CGRectMake((w - iconSize) / 2.0, (h - iconSize) / 2.0, iconSize, iconSize);
+                self.titleLabel.hidden = YES;
+                self.subtitleLabel.hidden = YES;
+                self.titleLabel.frame = CGRectZero;
+                self.subtitleLabel.frame = CGRectZero;
+            }
         }
     }
 

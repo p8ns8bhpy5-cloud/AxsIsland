@@ -53,6 +53,7 @@
 - (void)axs_island_handleActivityStart:(id)item update:(BOOL)update;
 - (void)axs_island_handleActivityEnd:(id)item;
 - (BOOL)axs_island_isNavigationBundle:(NSString *)bundleID;
+- (NSString *)axs_island_bundleIDForDescriptor:(id)descriptor item:(id)item;
 - (NSString *)axs_island_bundleNameForID:(NSString *)bundleID;
 - (UIImage *)axs_island_iconForBundleID:(NSString *)bundleID;
 - (UIView *)axs_island_hostViewForItem:(id)item descriptor:(id)descriptor bundleID:(NSString *)bundleID
@@ -843,10 +844,12 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
         activityID = [AxsIslandRuntime axs_island_call:descriptor sel:@selector(activityIdentifier)];
     }
     id descriptor = [AxsIslandRuntime axs_island_call:item sel:@selector(descriptor)];
-    NSString *bundleID = [AxsIslandRuntime axs_island_call:descriptor sel:@selector(bundleIdentifier)];
-    if (![bundleID isKindOfClass:[NSString class]]) bundleID = @"";
+    NSString *bundleID = [self axs_island_bundleIDForDescriptor:descriptor item:item];
 
-    [self axs_island_log:@"activity %@ id=%@ bundle=%@ update=%d", update ? @"update" : @"start", activityID, bundleID, update];
+    [self axs_island_log:@"activity %@ id=%@ bundle=%@ item=%@ descriptor=%@ update=%d",
+        update ? @"update" : @"start", activityID, bundleID,
+        NSStringFromClass([item class]), NSStringFromClass([descriptor class]), update];
+    axs_island_trace([NSString stringWithFormat:@"activity start id=%@ bundle=%@", activityID, bundleID]);
 
     // 宿主视图会自行监听 activity 更新；已在显示时不重复创建宿主，避免闪烁/泄漏。
     if (update && self.currentActivity &&
@@ -856,7 +859,6 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
 
     BOOL navigation = [self axs_island_isNavigationBundle:bundleID];
     BOOL minimizedEnabled = [[AxsIslandConfig axs_island_shared] axs_island_boolForKey:@"liveMinimized" defaultValue:YES];
-    BOOL navigationBoost = [[AxsIslandConfig axs_island_shared] axs_island_boolForKey:@"liveNavigationBoost" defaultValue:YES];
 
     // “最小化视图”关闭时，普通实时活动不驻留紧凑胶囊；导航是核心场景仍上岛（由总开关 liveActivities 统一关闭）。
     // 过滤必须在创建系统宿主视图之前，避免为被跳过的活动创建昂贵的私有宿主。
@@ -884,8 +886,9 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
                                                        icon:appIcon];
     a.hostedView = hostView;
     a.persistent = YES;
-    // 仅导航类活动在“导航优先并保持展开”开启时自动展开；普通活动默认以紧凑胶囊驻留，点击/长按再展开。
-    a.preferExpanded = navigation && navigationBoost;
+    // 实时活动统一以紧凑小胶囊起步：小胶囊优先嵌入系统活动视图（直接显示内容），
+    // 系统视图取不到时再回退图标 + 一行文字；点击胶囊可手动展开完整卡片。
+    a.preferExpanded = NO;
     a.tintColor = navigation ? [UIColor systemBlueColor] : [UIColor systemGrayColor];
 
     // 只要创建了宿主 VC 就必须由字典强持有，避免 VC 释放后其 view 成为野指针。
@@ -910,12 +913,40 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
 - (BOOL)axs_island_isNavigationBundle:(NSString *)bundleID {
     if (bundleID.length == 0) return NO;
     NSString *lower = bundleID.lowercaseString;
-    NSArray<NSString *> *markers = @[@"amap", @"autonavi", @"baidu.map", @"baidumap", @"maps",
-                                     @"googlemaps", @"waze", @"tencent.map", @"navi", @"navigation", @"gaode"];
+    NSArray<NSString *> *markers = @[
+        @"baidu.map", @"baidumap", @"baidu.mapclient",
+        @"autonavi", @"amap", @"gaode",
+        @"tencent.map", @"qqmap", @"qqmapclient",
+        @"googlemaps", @"waze", @"kakaonavi", @"naver.map",
+        @"navi", @"navigation", @"navinfo"
+    ];
     for (NSString *m in markers) {
         if ([lower containsString:m]) return YES;
     }
     return NO;
+}
+
+// 实时活动 descriptor / item 在不同 iOS 版本上的包标识选择器不一致，按候选顺序运行时探测，
+// 任一命中即返回；owningBundleIdentifiers 为数组时取首个元素。全部取不到返回空串。
+- (NSString *)axs_island_bundleIDForDescriptor:(id)descriptor item:(id)item {
+    NSArray<NSString *> *sels = @[
+        @"bundleIdentifier", @"applicationIdentifier", @"targetBundleIdentifier",
+        @"platterTargetBundleIdentifier", @"launchBundleIdentifier"
+    ];
+    NSArray<id> *sources = @[descriptor ?: NSNull.null, item ?: NSNull.null];
+    for (id obj in sources) {
+        if (obj == NSNull.null) continue;
+        for (NSString *name in sels) {
+            id v = [AxsIslandRuntime axs_island_call:obj sel:NSSelectorFromString(name)];
+            if ([v isKindOfClass:[NSString class]] && v.length > 0) return v;
+        }
+        id owners = [AxsIslandRuntime axs_island_call:obj sel:@selector(owningBundleIdentifiers)];
+        if ([owners isKindOfClass:[NSArray class]] && owners.count > 0) {
+            id first = owners[0];
+            if ([first isKindOfClass:[NSString class]] && first.length > 0) return first;
+        }
+    }
+    return @"";
 }
 
 - (NSString *)axs_island_bundleNameForID:(NSString *)bundleID {

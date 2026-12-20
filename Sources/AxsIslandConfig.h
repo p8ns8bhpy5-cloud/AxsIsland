@@ -23,7 +23,6 @@
 // actBiometrics      BOOL    Face ID / Touch ID 紧凑提示（默认 YES，修复“太大”）
 // liveActivities     BOOL    全局实时活动 / 导航上岛（默认 YES，修复“导航不上岛”）
 // liveMinimized      BOOL    实时活动最小化视图（默认 YES）
-// liveNavigationBoost BOOL  导航活动优先并保持展开（默认 YES）
 // diagnostics        BOOL    诊断日志（默认 YES，便于真机反馈定位）
 
 @interface AxsIslandConfig : NSObject
