@@ -938,12 +938,18 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
         if (obj == NSNull.null) continue;
         for (NSString *name in sels) {
             id v = [AxsIslandRuntime axs_island_call:obj sel:NSSelectorFromString(name)];
-            if ([v isKindOfClass:[NSString class]] && v.length > 0) return v;
+            if ([v isKindOfClass:[NSString class]]) {
+                NSString *sv = (NSString *)v;
+                if (sv.length > 0) return sv;
+            }
         }
         id owners = [AxsIslandRuntime axs_island_call:obj sel:@selector(owningBundleIdentifiers)];
-        if ([owners isKindOfClass:[NSArray class]] && owners.count > 0) {
-            id first = owners[0];
-            if ([first isKindOfClass:[NSString class]] && first.length > 0) return first;
+        if ([owners isKindOfClass:[NSArray class]]) {
+            NSArray *arr = (NSArray *)owners;
+            if (arr.count > 0) {
+                id first = arr[0];
+                if ([first isKindOfClass:[NSString class]] && [(NSString *)first length] > 0) return first;
+            }
         }
     }
     return @"";
