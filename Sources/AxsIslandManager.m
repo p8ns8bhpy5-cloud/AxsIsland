@@ -395,10 +395,13 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
     });
 }
 
-// SBUIBiometricResource 回调（补充，主要依赖 LocalAuthentication Darwin 通知）
-- (void)biometricResource:(id)resource observeEvent:(id)event {
+// SBUIBiometricResource 回调（补充，主要依赖 LocalAuthentication Darwin 通知）。
+// 注意：observeEvent: 的第二个参数是系统事件枚举整数（NSInteger），不是对象；
+// 若声明成 (id)，ARC 会对这个小整数做 objc_retain，解引用 0x0c/0x1d 这类地址直接
+// EXC_BAD_ACCESS 进安全模式（崩溃帧：_notifyObserversOfEvent: → objc_retain）。
+- (void)biometricResource:(id)resource observeEvent:(NSInteger)event {
     @try {
-        [self axs_island_log:@"biometricResource observeEvent: %@", event];
+        [self axs_island_log:@"biometricResource observeEvent: %ld", (long)event];
     } @catch (NSException *e) {
         [self axs_island_log:@"biometric callback exception: %@", e.reason];
     }
@@ -514,13 +517,18 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
         ^{ [self axs_island_updateFocus]; },
         ^{ [self axs_island_updateRotation]; },
     ];
+    axs_island_trace(@"refresh begin");
     [steps enumerateObjectsUsingBlock:^(NSString *name, NSUInteger idx, BOOL *stop) {
+        axs_island_trace([NSString stringWithFormat:@"refresh step %@ begin", name]);
         @try {
             ((void (^)(void))blocks[idx])();
         } @catch (NSException *e) {
             [self axs_island_log:@"refresh %@ exception: %@", name, e.reason];
+            axs_island_trace([NSString stringWithFormat:@"refresh %@ exception %@", name, e.reason]);
         }
+        axs_island_trace([NSString stringWithFormat:@"refresh step %@ done", name]);
     }];
+    axs_island_trace(@"refresh done");
 }
 
 #pragma mark - Charging / Battery
