@@ -58,6 +58,8 @@
 - (UIImage *)axs_island_iconForBundleID:(NSString *)bundleID;
 - (UIView *)axs_island_hostViewForItem:(id)item descriptor:(id)descriptor bundleID:(NSString *)bundleID
                  viewController:(UIViewController **)outVC;
+// 对齐样本 ACUIS 宿主：允许宿主视图与所在窗口共享触摸（respondsTo 探测后调用，不存在则跳过）。
+- (void)axs_island_applyHostTouchSharing:(id)hostVC;
 @end
 
 #pragma mark - Darwin 通知 C 回调
@@ -1007,6 +1009,18 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
     return nil;
 }
 
+// 允许宿主活动视图与半岛窗口共享触摸；系统私有方法存在才调用，不存在静默跳过。
+- (void)axs_island_applyHostTouchSharing:(id)hostVC {
+    @try {
+        SEL sel = @selector(setShouldShareTouchesWithHost:);
+        if (hostVC && [AxsIslandRuntime axs_island_responds:hostVC sel:sel]) {
+            [AxsIslandRuntime axs_island_call:hostVC sel:sel arg:@(YES)];
+        }
+    } @catch (NSException *e) {
+        [self axs_island_log:@"host touch sharing exception: %@", e.reason];
+    }
+}
+
 // 多路径创建实时活动宿主视图，全部运行时探测；失败返回 nil（走自绘兜底卡片）。
 - (UIView *)axs_island_hostViewForItem:(id)item descriptor:(id)descriptor bundleID:(NSString *)bundleID
                  viewController:(UIViewController **)outVC {
@@ -1025,6 +1039,7 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
                 UIView *view = [vc valueForKey:@"view"];
                 if ([view isKindOfClass:[UIView class]]) {
                     if (outVC) *outVC = vc;
+                    [self axs_island_applyHostTouchSharing:vc];
                     [self axs_island_log:@"host via SBActivityViewController scene=%ld", (long)sceneType];
                     return view;
                 }
@@ -1066,6 +1081,7 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
                 UIView *view = [hostVC valueForKey:@"view"];
                 if ([view isKindOfClass:[UIView class]]) {
                     if (outVC) *outVC = hostVC;
+                    [self axs_island_applyHostTouchSharing:hostVC];
                     [self axs_island_log:@"host via ACUISActivityHostViewControllerFactory"];
                     return view;
                 }

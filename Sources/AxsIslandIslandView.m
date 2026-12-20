@@ -135,17 +135,20 @@
             self.titleLabel.alpha = 1.0;
             self.subtitleLabel.alpha = 1.0;
         } else {
-            // 紧凑态：图标居左，右侧一行活动内容（副标题优先，空则标题）；无文字时图标回退居中。
+            // 紧凑态：图标居左，右侧一行活动内容（短文本优先，其次副标题，空则标题）；无文字时图标回退居中。
             CGFloat iconSize = MIN(22.0, h - 10.0);
             CGFloat iconLeft = 12.0;
-            NSString *body = self.activity.subtitle.length > 0 ? self.activity.subtitle : self.activity.title;
+            NSString *body = self.activity.shortText.length > 0 ? self.activity.shortText
+                            : (self.activity.subtitle.length > 0 ? self.activity.subtitle : self.activity.title);
+            BOOL useSubtitle = self.activity.shortText.length > 0 || self.activity.subtitle.length > 0;
             if (body.length > 0) {
                 self.iconImageView.frame = CGRectMake(iconLeft, (h - iconSize) / 2.0, iconSize, iconSize);
                 CGFloat textX = iconLeft + iconSize + 8.0;
                 CGFloat textW = MAX(0.0, w - textX - 12.0);
-                if (self.activity.subtitle.length > 0) {
+                if (useSubtitle) {
                     self.titleLabel.hidden = YES;
                     self.subtitleLabel.hidden = NO;
+                    self.subtitleLabel.text = body;
                     self.subtitleLabel.frame = CGRectMake(textX, (h - 16.0) / 2.0, textW, 16.0);
                     self.subtitleLabel.alpha = 1.0;
                 } else {

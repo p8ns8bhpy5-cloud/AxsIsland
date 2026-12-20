@@ -12,6 +12,8 @@
     a.identifier = identifier ?: [NSString stringWithFormat:@"kind-%ld", (long)kind];
     a.title = title ?: @"";
     a.subtitle = subtitle ?: @"";
+    a.shortText = @"";
+    a.hostedContentSize = CGSizeZero;
     a.icon = icon;
     a.persistent = NO;
     a.duration = 3.5;
