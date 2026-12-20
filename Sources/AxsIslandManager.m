@@ -90,6 +90,24 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
     return self;
 }
 
+#pragma mark - Safe forwarding（观察者协议未实现方法静默忽略）
+
+// SBActivityManager / SBUIBiometricResource 的观察者协议包含一组本类未实现的回调
+// （如 prominence 显著度更新等）。未识别 selector 若走 NSObject 默认转发，会抛
+// doesNotRecognizeSelector 异常，未被 @try 捕获即 std::terminate 进安全模式
+// （崩溃帧：_publishProminenceUpdate:item: → ___forwarding___ → _copyDescription
+// → objc_exception_throw）。对照参考插件安全观察者口径：先查父类签名，仅对父类也
+// 无法识别的 selector 返回空签名 v@:，交由 forwardInvocation 静默忽略，不抛异常。
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector {
+    NSMethodSignature *signature = [super methodSignatureForSelector:aSelector];
+    if (signature) return signature;
+    return [NSMethodSignature signatureWithObjCTypes:"v@:"];
+}
+
+- (void)forwardInvocation:(NSInvocation *)anInvocation {
+    // 未实现的观察者协议方法：静默忽略，不转发、不调用、不抛异常。
+}
+
 #pragma mark - Install
 
 - (void)axs_island_install {
@@ -370,6 +388,8 @@ static void axs_island_darwinCallback(CFNotificationCenterRef center, void *obse
 }
 
 // SBActivityObserver 回调（运行时由 SBActivityManager 调用；系统直接回调，必须吞掉异常）
+// 协议方法：是否处理该活动项，对照参考样本恒返回 YES（允许上岛）。
+- (BOOL)shouldHandleActivityItem:(id)activityItem { return YES; }
 - (void)activityDidStart:(id)activityItem {
     dispatch_async(dispatch_get_main_queue(), ^{
         @try { [self axs_island_handleActivityStart:activityItem update:NO]; }
